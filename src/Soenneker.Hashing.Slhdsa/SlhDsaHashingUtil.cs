@@ -6,6 +6,8 @@ using Soenneker.Extensions.Arrays.Bytes;
 using Soenneker.Extensions.String;
 using Org.BouncyCastle.Crypto.Parameters;
 using System;
+using System.Buffers;
+using System.Text;
 using Soenneker.Hashing.Slhdsa.Enums;
 using System.Diagnostics.Contracts;
 using System.Security.Cryptography;
@@ -91,7 +93,6 @@ public static class SlhDsaHashingUtil
     public static string SignMessage(string message, string privateKeyBase64, string parameterType)
     {
         byte[] privateKeyBytes = privateKeyBase64.ToBytesFromBase64();
-        byte[] messageBytes = message.ToBytes();
         byte[] signature = [];
 
         try
@@ -100,7 +101,7 @@ public static class SlhDsaHashingUtil
             ISigner signer = SignerUtilities.GetSigner(parameterType);
             signer.Init(true, privateKey);
 
-            signer.BlockUpdate(messageBytes, 0, messageBytes.Length);
+            AppendMessage(signer, message);
             signature = signer.GenerateSignature();
 
             return signature.ToBase64String();
@@ -108,7 +109,6 @@ public static class SlhDsaHashingUtil
         finally
         {
             CryptographicOperations.ZeroMemory(privateKeyBytes);
-            CryptographicOperations.ZeroMemory(messageBytes);
             CryptographicOperations.ZeroMemory(signature);
         }
     }
@@ -131,7 +131,6 @@ public static class SlhDsaHashingUtil
         }
 
         byte[] publicKeyBytes = [];
-        byte[] messageBytes = [];
         byte[] signature = [];
 
         try
@@ -141,8 +140,7 @@ public static class SlhDsaHashingUtil
             ISigner signer = SignerUtilities.GetSigner(parameterType);
             signer.Init(false, publicKey);
 
-            messageBytes = message.ToBytes();
-            signer.BlockUpdate(messageBytes, 0, messageBytes.Length);
+            AppendMessage(signer, message);
 
             signature = signatureBase64.ToBytesFromBase64();
 
@@ -155,7 +153,6 @@ public static class SlhDsaHashingUtil
         finally
         {
             CryptographicOperations.ZeroMemory(publicKeyBytes);
-            CryptographicOperations.ZeroMemory(messageBytes);
             CryptographicOperations.ZeroMemory(signature);
         }
     }
@@ -183,6 +180,24 @@ public static class SlhDsaHashingUtil
     public static bool VerifySignature(string message, string signatureBase64, string publicKeyBase64, SlhDsaParameterType parameterType)
     {
         return VerifySignature(message, signatureBase64, publicKeyBase64, parameterType.Value);
+    }
+
+    private static void AppendMessage(ISigner signer, string message)
+    {
+        int size = Encoding.UTF8.GetByteCount(message.AsSpan());
+        byte[]? rented = null;
+        Span<byte> bytes = size <= 512 ? stackalloc byte[size] : (rented = ArrayPool<byte>.Shared.Rent(size)).AsSpan(0, size);
+        try
+        {
+            Encoding.UTF8.GetBytes(message.AsSpan(), bytes);
+            signer.BlockUpdate(bytes);
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(bytes);
+            if (rented is not null)
+                ArrayPool<byte>.Shared.Return(rented);
+        }
     }
 
     private static SlhDsaParameters GetParametersFromEnum(SlhDsaParameterType parameterType)
